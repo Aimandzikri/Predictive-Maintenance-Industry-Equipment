@@ -105,8 +105,31 @@ Predictive Maintenance/
 │   ├── train.py
 │   ├── app.py
 │   └── requirements.txt
+├── tests/
+│   ├── fixtures/  # Lightweight synthetic datasets for pytest
+│   └── ...        # Unit + integration tests
 └── README.md
 ```
+
+### Testing & Continuous Integration
+
+The repository ships with a Pytest suite (unit + integration) and linting configuration (Ruff + Black).
+Synthetic CMAPSS samples under `tests/fixtures/` keep local test runs fast and deterministic.
+
+```bash
+# Install runtime + dev dependencies
+pip install -r src/requirements.txt
+pip install pytest pytest-cov ruff black
+
+# Run quality checks
+ruff check .
+black --check .
+
+# Execute the test suite with coverage (configured via pyproject.toml)
+pytest
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) mirrors the above steps automatically on every push/PR and uploads coverage artifacts.
 
 **Dataset:** NASA CMAPSS FD001 (single condition, single fault)
 **More info:** [NASA PCoE Data](https://ti.arc.nasa.gov/tech/dash/groups/pcoe/prognostic-data-repository/)
