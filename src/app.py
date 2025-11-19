@@ -4,7 +4,6 @@ Streamlit app for Predictive Maintenance of Turbofan Engines
 This app allows users to interact with the trained XGBoost model
 for predicting Remaining Useful Life (RUL) of aircraft engines.
 """
-import os
 import json
 import joblib
 import numpy as np
@@ -13,6 +12,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from pathlib import Path
+from typing import Optional
 import streamlit as st
 import xgboost as xgb
 from sklearn.preprocessing import MinMaxScaler
@@ -30,6 +30,7 @@ st.set_page_config(
 # Constants
 DATA_DIR = Path("data/processed")
 MODEL_DIR = Path("models")
+METRICS_PATH = MODEL_DIR / "metrics.json"
 WINDOW_SIZE = 5  # Must match the window size used in training
 
 # Key sensor columns based on feature importance
@@ -65,6 +66,20 @@ def load_model():
     except Exception as e:
         st.error(f"Error loading model artifacts: {e}")
         return None, None, None
+
+@st.cache_data
+def load_metrics():
+    """Load cached training metrics saved by the training pipeline."""
+    try:
+        if not METRICS_PATH.exists():
+            return None
+        with open(METRICS_PATH, 'r') as f:
+            return json.load(f)
+    except json.JSONDecodeError as exc:
+        st.warning(f"metrics.json is not valid JSON yet: {exc}")
+    except Exception as exc:
+        st.warning(f"Unable to read metrics.json: {exc}")
+    return None
 
 @st.cache_data
 def load_data():
@@ -129,6 +144,50 @@ def compute_benchmarks(test_df: pd.DataFrame, _model, _scaler, feature_names):
         'MAE': mae,
         'Accuracy (%)': within_30
     }
+
+
+def _format_cycle_metric(value):
+    if value is None:
+        return "N/A"
+    return f"{value:.1f} cycles"
+
+
+def _format_percent_metric(value):
+    if value is None:
+        return "N/A"
+    return f"{value:.1f}%"
+
+
+def render_metrics(metrics_payload: Optional[dict]) -> bool:
+    """Render metrics from models/metrics.json if available."""
+    if not metrics_payload:
+        return False
+    metrics = metrics_payload.get("metrics")
+    if not metrics:
+        return False
+
+    threshold = metrics_payload.get("threshold_cycles")
+    rendered = False
+    st.subheader("Latest Training Metrics")
+
+    for key, label in (("validation", "Validation"), ("test", "Test"), ("train", "Train")):
+        summary = metrics.get(key)
+        if not summary:
+            continue
+        threshold_label = f"Within ±{threshold} cycles" if threshold else "Within band"
+        col_rmse, col_mae, col_band = st.columns(3)
+        col_rmse.metric(f"{label} RMSE", _format_cycle_metric(summary.get("RMSE")))
+        col_mae.metric(f"{label} MAE", _format_cycle_metric(summary.get("MAE")))
+        col_band.metric(f"{label} {threshold_label}", _format_percent_metric(summary.get("within_threshold_pct")))
+        rendered = True
+
+    if rendered:
+        caption = "Source: models/metrics.json"
+        if threshold:
+            caption += f" (±{threshold} cycles band)"
+        st.caption(caption)
+    return rendered
+
 
 def prepare_features(engine_data, scaler, current_cycle):
     """Prepare features for prediction for a specific cycle."""
@@ -213,28 +272,31 @@ def main():
     # Load model and data
     model, scaler, feature_names = load_model()
     test_df = load_data()
+    metrics_payload = load_metrics()
     
     if model is None or test_df is None:
         st.error("Failed to load required data. Please check the logs for errors.")
         return
     
-    # Compute and display benchmark metrics for trust
-    benchmarks = compute_benchmarks(test_df, model, scaler, feature_names)
-    if benchmarks:
-        col_b1, col_b2, col_b3 = st.columns(3)
-        col_b1.metric("Model RMSE", f"{benchmarks['RMSE']:.1f} cycles")
-        col_b2.metric("Avg. Abs Error", f"{benchmarks['MAE']:.1f} cycles")
-        col_b3.metric("Predictions within ±30 cycles", f"{benchmarks['Accuracy (%)']:.0f}%")
+    metrics_rendered = render_metrics(metrics_payload)
+    if not metrics_rendered:
+        benchmarks = compute_benchmarks(test_df, model, scaler, feature_names)
+        if benchmarks:
+            col_b1, col_b2, col_b3 = st.columns(3)
+            col_b1.metric("Model RMSE", f"{benchmarks['RMSE']:.1f} cycles")
+            col_b2.metric("Avg. Abs Error", f"{benchmarks['MAE']:.1f} cycles")
+            col_b3.metric("Predictions within ±30 cycles", f"{benchmarks['Accuracy (%)']:.0f}%")
     
+    threshold_hint = metrics_payload.get("threshold_cycles") if metrics_payload else 30
     with st.expander("ℹ️  What do these numbers mean?", expanded=False):
-        st.markdown(textwrap.dedent("""
+        st.markdown(textwrap.dedent(f"""
         **How we benchmark the model**
 
         * **RMSE (Root Mean Squared Error):** Think of this as the typical distance between our predictions and reality. Lower is better.
         * **Average Absolute Error:** On average, how many cycles are we off? Again, lower is better.
-        * **Predictions within ±30 cycles:** The percentage of engines where our estimate is close (within 30 cycles) to the true value. Higher is better.
+        * **Predictions within ±{threshold_hint} cycles:** The percentage of engines where our estimate is close (within ±{threshold_hint} cycles) to the true value. Higher is better.
         
-        These quick stats help you trust that the model is performing reliably on unseen engines.
+        These quick stats are read directly from `models/metrics.json` whenever possible (and fall back to an on-the-fly benchmark if that file isn't available).
         """))
     
     # Sidebar for user inputs
