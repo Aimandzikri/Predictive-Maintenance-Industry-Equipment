@@ -18,6 +18,8 @@ from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_squared_error
 import xgboost as xgb
 
+from predictive_maintenance.features import create_training_features
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -32,13 +34,6 @@ logger = logging.getLogger(__name__)
 # Constants
 RANDOM_STATE = 42
 WINDOW_SIZE = 5  # Number of cycles to include in rolling window
-FEATURES_TO_SCALE = [
-    'op_setting_1', 'op_setting_2',
-    'sensor_02', 'sensor_03', 'sensor_04', 'sensor_05',
-    'sensor_06', 'sensor_07', 'sensor_08', 'sensor_09',
-    'sensor_11', 'sensor_12', 'sensor_13', 'sensor_14',
-    'sensor_15', 'sensor_16', 'sensor_17', 'sensor_20', 'sensor_21'
-]
 ROLLING_STATS = ['mean', 'std']
 
 # Paths
@@ -72,8 +67,15 @@ def load_data() -> Tuple[pd.DataFrame, pd.Series]:
         logger.error(f"Error loading data: {str(e)}")
         raise
 
-def create_rolling_features(df: pd.DataFrame, y: pd.Series = None, window: int = WINDOW_SIZE) -> Tuple[pd.DataFrame, pd.Series]:
-    """Create rolling window features for each engine.
+def create_rolling_features(
+    df: pd.DataFrame,
+    y: pd.Series = None,
+    window: int = WINDOW_SIZE
+) -> Tuple[pd.DataFrame, pd.Series, List[str]]:
+    """Create rolling window features for each engine using vectorized operations.
+    
+    This function uses the shared feature engineering module to compute
+    rolling statistics efficiently without per-sensor/unit loops.
     
     Args:
         df: Input DataFrame with sensor readings
@@ -81,69 +83,21 @@ def create_rolling_features(df: pd.DataFrame, y: pd.Series = None, window: int =
         window: Size of the rolling window
         
     Returns:
-        Tuple of (features_df, y_aligned) where y_aligned is None if y was None
+        Tuple of (features_df, y_aligned, feature_names) where:
+        - features_df: DataFrame with all features including identifiers
+        - y_aligned: Aligned target Series or None
+        - feature_names: List of feature column names in deterministic order
     """
-    logger.info(f"Creating rolling window features (window={window})...")
+    features_df, y_aligned, feature_names = create_training_features(
+        df=df,
+        y=y,
+        window=window,
+        aggregations=ROLLING_STATS,
+        remove_incomplete_windows=True,
+        group_col='unit_id'
+    )
     
-    # Make copies to avoid SettingWithCopyWarning
-    df = df.copy()
-    if y is not None:
-        y = y.copy()
-    
-    # Only keep columns we need for rolling features
-    rolling_cols = ['unit_id', 'time_in_cycles'] + [col for col in FEATURES_TO_SCALE if col in df.columns]
-    df = df[rolling_cols].copy()
-    
-    # Sort by unit_id and time_in_cycles to ensure proper rolling
-    sort_cols = ['unit_id', 'time_in_cycles']
-    df = df.sort_values(sort_cols)
-    
-    # Initialize lists to store results
-    results = []
-    y_results = [] if y is not None else None
-    
-    # Process each engine separately
-    for unit_id in df['unit_id'].unique():
-        # Get the group for this unit
-        group = df[df['unit_id'] == unit_id].copy()
-        
-        # Get the corresponding y values if provided
-        if y is not None:
-            y_group = y[df['unit_id'] == unit_id].iloc[window-1:].copy()
-        
-        # Calculate rolling statistics for each sensor
-        for sensor in FEATURES_TO_SCALE:
-            if sensor not in group.columns:
-                continue
-                
-            # Rolling mean
-            group[f'{sensor}_rolling_mean'] = group[sensor].rolling(
-                window=window, min_periods=1).mean()
-                
-            # Rolling standard deviation
-            group[f'{sensor}_rolling_std'] = group[sensor].rolling(
-                window=window, min_periods=1).std().fillna(0)
-        
-        # Remove the first (window-1) rows that don't have full window
-        group = group.iloc[window-1:]
-        results.append(group)
-        
-        # Store the aligned y values
-        if y is not None:
-            y_results.append(y_group)
-    
-    # Combine all engines
-    result_df = pd.concat(results)
-    
-    # Combine y values if they were provided
-    y_aligned = pd.concat(y_results) if y_results is not None else None
-    
-    # Sort the final dataframes
-    result_df = result_df.sort_values(sort_cols)
-    if y_aligned is not None:
-        y_aligned = y_aligned.sort_index()
-    
-    return result_df, y_aligned
+    return features_df, y_aligned, feature_names
 
 def train_model(
     X: pd.DataFrame,
@@ -264,18 +218,22 @@ def main():
         
         # 2. Create rolling window features and align target
         logger.info("\n[2/5] Creating features...")
-        X_engineered, y_aligned = create_rolling_features(X, y)
-        logger.info(f"Created {len(X_engineered.columns)} features")
+        X_engineered, y_aligned, all_feature_names = create_rolling_features(X, y)
+        logger.info(f"Created {len(X_engineered.columns)} total columns")
         logger.info(f"X_engineered shape: {X_engineered.shape}, y_aligned shape: {y_aligned.shape}")
         log_memory_usage()
+        
+        # Extract feature columns (exclude unit_id and time_in_cycles)
+        feature_cols = [col for col in all_feature_names if col not in ['unit_id', 'time_in_cycles']]
+        X_features = X_engineered[feature_cols].copy()
         
         # 3. Scale features
         logger.info("\n[3/5] Scaling features...")
         scaler = MinMaxScaler()
-        X_scaled = scaler.fit_transform(X_engineered)
+        X_scaled = scaler.fit_transform(X_features)
         
         # Convert back to DataFrame for feature names
-        X_scaled = pd.DataFrame(X_scaled, columns=X_engineered.columns)
+        X_scaled = pd.DataFrame(X_scaled, columns=X_features.columns)
         logger.info(f"Scaled data shape: {X_scaled.shape}")
         log_memory_usage()
         
@@ -289,13 +247,13 @@ def main():
         rmse = evaluate_model(model, X_scaled, y_aligned, 'train')
         logger.info(f"Training RMSE: {rmse:.4f}")
         
-        # 6. Save artifacts
+        # 6. Save artifacts with consistent feature names
         logger.info("\nSaving artifacts...")
         save_artifacts(
             model=model,
             scaler=scaler,
             feature_importance=feature_importance,
-            feature_names=X_engineered.columns.tolist()
+            feature_names=feature_cols
         )
         
         # Log completion

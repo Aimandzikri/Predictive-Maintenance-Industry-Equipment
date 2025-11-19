@@ -18,6 +18,10 @@ import xgboost as xgb
 from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
 import textwrap
+import sys
+
+sys.path.insert(0, str(Path(__file__).parent))
+from predictive_maintenance.features import prepare_inference_features
 
 # Set page config
 st.set_page_config(
@@ -112,7 +116,7 @@ def compute_benchmarks(test_df: pd.DataFrame, _model, _scaler, feature_names):
     for unit_id in test_df['unit_id'].unique():
         engine_data = test_df[test_df['unit_id'] == unit_id]
         current_cycle = engine_data['time_in_cycles'].max()
-        dmatrix, _ = prepare_features(engine_data, _scaler, current_cycle)
+        dmatrix, _ = prepare_features(engine_data, _scaler, current_cycle, feature_names)
         if dmatrix is None:
             continue
         pred = float(_model.predict(dmatrix)[0])
@@ -130,48 +134,48 @@ def compute_benchmarks(test_df: pd.DataFrame, _model, _scaler, feature_names):
         'Accuracy (%)': within_30
     }
 
-def prepare_features(engine_data, scaler, current_cycle):
-    """Prepare features for prediction for a specific cycle."""
-    # Get historical data up to the current cycle
-    history = engine_data[engine_data['time_in_cycles'] <= current_cycle].copy()
+def prepare_features(engine_data, scaler, current_cycle, feature_names=None):
+    """Prepare features for prediction for a specific cycle.
     
-    # Get all numeric columns except the target and ID columns
-    numeric_cols = history.select_dtypes(include=['number']).columns.tolist()
-    numeric_cols = [col for col in numeric_cols if col not in ['unit_id', 'time_in_cycles', 'true_rul']]
+    Uses the shared vectorized feature engineering module to ensure
+    consistency with the training process.
+    """
+    # Load expected feature list used during training if not provided
+    if feature_names is None:
+        try:
+            with open(MODEL_DIR / "feature_names.json", 'r') as f:
+                feature_names = json.load(f)
+        except Exception as e:
+            st.error(f"Error loading feature names: {e}")
+            return None, None
     
-    # Calculate rolling statistics for all numeric columns
-    for col in numeric_cols:
-        # Calculate rolling mean and std for each column
-        history[f'{col}_rolling_mean'] = history[col].rolling(window=WINDOW_SIZE, min_periods=1).mean()
-        history[f'{col}_rolling_std'] = history[col].rolling(window=WINDOW_SIZE, min_periods=1).std().fillna(0)
-    
-    # Get the most recent row (current cycle)
-    if not history.empty:
-        # Load expected feature list used during training
-        with open(MODEL_DIR / "feature_names.json", 'r') as f:
-            expected_cols = json.load(f)
-
-        # Select the most recent row and drop non-feature columns
-        current_features = history.iloc[[-1]].copy()
-        current_features = current_features.drop(columns=['unit_id', 'time_in_cycles', 'true_rul'], errors='ignore')
-
-        # Ensure all expected columns exist; add any missing with zero
-        for col in expected_cols:
-            if col not in current_features.columns:
-                current_features[col] = 0
-
-        # Keep only expected columns and preserve their order
-        current_features = current_features[expected_cols]
+    try:
+        # Use the shared feature engineering function
+        current_features, used_features = prepare_inference_features(
+            engine_data=engine_data,
+            current_cycle=current_cycle,
+            window=WINDOW_SIZE,
+            aggregations=['mean', 'std'],
+            expected_feature_names=feature_names,
+            group_col='unit_id'
+        )
         
-        # Scale features
+        if current_features is None or current_features.empty:
+            st.warning(f"No features available for cycle {current_cycle}")
+            return None, None
+        
+        # Scale features using the pre-fitted scaler
         scaled_features = scaler.transform(current_features)
         
-        # Convert to DMatrix for prediction - ensure feature_names is a list of strings
+        # Convert to DMatrix for prediction
         feature_names_list = current_features.columns.tolist()
         dmatrix = xgb.DMatrix(scaled_features, feature_names=feature_names_list)
         
         return dmatrix, current_features
-    return None, None
+    
+    except Exception as e:
+        st.error(f"Error preparing features: {e}")
+        return None, None
 
 def plot_sensor_trends(engine_data, current_cycle):
     """Plot sensor trends for the selected engine."""
@@ -259,7 +263,7 @@ def main():
     )
     
     # Prepare features for prediction
-    dmatrix, current_features = prepare_features(engine_data, scaler, current_cycle)
+    dmatrix, current_features = prepare_features(engine_data, scaler, current_cycle, feature_names)
     
     if dmatrix is not None:
         # Make prediction
