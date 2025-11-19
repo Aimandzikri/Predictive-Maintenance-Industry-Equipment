@@ -18,6 +18,15 @@ venv.bak/
 *.hdf5
 *.model
 
+# Test fixtures (exceptions)
+!tests/fixtures/*.csv
+!tests/fixtures/*.json
+
+# Coverage artifacts
+.coverage
+coverage.xml
+htmlcov/
+
 # Directories
 data/
 models/
