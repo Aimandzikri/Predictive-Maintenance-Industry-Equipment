@@ -1,26 +1,26 @@
-# Python
+# Python caches
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
+
+# Virtual environments
 env/
 venv/
 ENV/
 env.bak/
 venv.bak/
 
-# Data files
-*.csv
+# Project artifacts
+logs/
+*.log
+models/
+data/processed/
 *.pkl
-*.json
 *.h5
 *.hdf5
 *.model
-
-# Directories
-data/
-models/
 
 # IDE
 .vscode/

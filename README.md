@@ -81,16 +81,21 @@ By knowing an engine’s **Remaining Useful Life (RUL)**, you can fix it at the 
 python -m venv venv
 source venv/bin/activate   # Windows: venv\Scripts\activate
 
-# 2. Install packages
-pip install -r src/requirements.txt
+# 2. Install the project (installs CLI entry points)
+pip install -e .
 
 # 3. Prepare data & train model
-python src/preprocess.py
-python src/train.py
+predictive-maintenance-preprocess   # or: python -m predictive_maintenance.preprocess
+predictive-maintenance-train        # or: python -m predictive_maintenance.train
 
 # 4. Start dashboard
 streamlit run src/app.py
 ```
+
+All CLI invocations emit detailed logs to `logs/` and write artifacts or processed CSVs to the
+`models/` and `data/processed/` directories respectively. Those paths are gitignored so the
+repository stays clean. Set `PREDICTIVE_MAINTENANCE_HOME` if you need the CLI to look for the
+`data/`, `models/`, or `logs/` directories in a custom location.
 
 ---
 
@@ -98,12 +103,22 @@ streamlit run src/app.py
 
 ```
 Predictive Maintenance/
-├── data/          # Data files
-├── models/        # Trained model and scaler
+├── data/                  # Raw NASA CMAPSS files
+│   └── processed/         # Generated via CLI (ignored by git)
+├── logs/                  # Centralized run logs (ignored)
+├── models/                # Saved artifacts (ignored)
+├── pyproject.toml         # Packaging + tooling config
 ├── src/
-│   ├── preprocess.py
-│   ├── train.py
-│   ├── app.py
+│   ├── predictive_maintenance/
+│   │   ├── __init__.py
+│   │   ├── app.py
+│   │   ├── logging.py
+│   │   ├── paths.py
+│   │   ├── preprocess.py
+│   │   └── train.py
+│   ├── app.py             # Thin wrapper for Streamlit
+│   ├── preprocess.py      # Thin wrapper for CLI
+│   ├── train.py           # Thin wrapper for CLI
 │   └── requirements.txt
 └── README.md
 ```
