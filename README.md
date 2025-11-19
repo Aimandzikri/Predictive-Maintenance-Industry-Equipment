@@ -43,9 +43,13 @@ By knowing an engine’s **Remaining Useful Life (RUL)**, you can fix it at the 
 
 ## Model Accuracy
 
-* **RMSE:** \[Value] cycles → average prediction error
-* **MAE:** \[Value] cycles → average difference from actual
-* **Within ±30 cycles:** \[Value]% → shows predictions close to real failures
+Every training run saves fresh metrics to [`models/metrics.json`](models/metrics.json). Peek at that file (or pretty-print it with `python -m json.tool models/metrics.json`) to see the latest KPIs:
+
+* **RMSE (cycles):** `metrics.validation.RMSE`
+* **MAE (cycles):** `metrics.validation.MAE`
+* **Within ±N cycles (%):** `metrics.validation.within_threshold_pct` where `N = threshold_cycles`
+
+Those same numbers are surfaced inside the dashboard, so the documentation, artifacts, and app stay in sync.
 
 ---
 
