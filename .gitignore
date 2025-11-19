@@ -10,17 +10,23 @@ ENV/
 env.bak/
 venv.bak/
 
-# Data files
+# Data files (but keep checksums and lock files)
 *.csv
 *.pkl
-*.json
 *.h5
 *.hdf5
 *.model
 
-# Directories
-data/
-models/
+# Directories (but track important metadata)
+data/*
+models/*
+!data/.checksums.json
+!models/.gitkeep
+
+# Important metadata files
+src/requirements.lock
+src/requirements*.txt
+.github/
 
 # IDE
 .vscode/

@@ -18,6 +18,11 @@ import xgboost as xgb
 from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
 import textwrap
+import logging
+
+# Configure logging for security events
+logging.basicConfig(level=logging.WARNING)
+logger = logging.getLogger(__name__)
 
 # Set page config
 st.set_page_config(
@@ -28,9 +33,14 @@ st.set_page_config(
 )
 
 # Constants
-DATA_DIR = Path("data/processed")
-MODEL_DIR = Path("models")
+DATA_DIR = Path("data/processed").resolve()
+MODEL_DIR = Path("models").resolve()
 WINDOW_SIZE = 5  # Must match the window size used in training
+
+# Maximum file sizes (in bytes) to prevent loading unexpectedly large files
+MAX_MODEL_SIZE = 50 * 1024 * 1024  # 50 MB
+MAX_SCALER_SIZE = 10 * 1024 * 1024  # 10 MB
+MAX_JSON_SIZE = 5 * 1024 * 1024  # 5 MB
 
 # Key sensor columns based on feature importance
 KEY_SENSORS = [
@@ -39,23 +49,144 @@ KEY_SENSORS = [
 ]
 
 # --------------------------------------------------
-# UTILITY FUNCTIONS
+# SECURITY AND VALIDATION UTILITY FUNCTIONS
+# --------------------------------------------------
+
+def _resolve_safe_path(base_dir: Path, filename: str) -> Path:
+    """
+    Safely resolve a file path to prevent path traversal attacks.
+    
+    Args:
+        base_dir: Base directory path
+        filename: Filename to load
+        
+    Returns:
+        Resolved path
+        
+    Raises:
+        ValueError: If path traversal is detected
+    """
+    base_dir = base_dir.resolve()
+    target_path = (base_dir / filename).resolve()
+    
+    # Ensure the target path is within base_dir
+    try:
+        target_path.relative_to(base_dir)
+    except ValueError as e:
+        logger.warning(f"Path traversal attempt detected: {filename}")
+        raise ValueError(f"Path traversal not allowed: {filename}") from e
+    
+    return target_path
+
+def _validate_file_exists(filepath: Path, description: str) -> None:
+    """
+    Validate that a file exists.
+    
+    Args:
+        filepath: Path to file
+        description: Description of file for error messages
+        
+    Raises:
+        FileNotFoundError: If file does not exist
+    """
+    if not filepath.exists():
+        raise FileNotFoundError(f"{description} not found at {filepath}")
+
+def _validate_file_size(filepath: Path, max_size: int, description: str) -> None:
+    """
+    Validate that a file is not suspiciously large.
+    
+    Args:
+        filepath: Path to file
+        max_size: Maximum allowed size in bytes
+        description: Description of file for error messages
+        
+    Raises:
+        ValueError: If file exceeds maximum size
+    """
+    file_size = filepath.stat().st_size
+    if file_size > max_size:
+        logger.warning(f"File size validation failed for {filepath}: {file_size} > {max_size}")
+        raise ValueError(
+            f"{description} exceeds maximum size "
+            f"({file_size} > {max_size} bytes). File may be corrupted."
+        )
+
+def _safe_load_json(filepath: Path, max_size: int = MAX_JSON_SIZE) -> dict:
+    """
+    Safely load a JSON file with validation.
+    
+    Args:
+        filepath: Path to JSON file
+        max_size: Maximum allowed file size
+        
+    Returns:
+        Parsed JSON data
+        
+    Raises:
+        Various exceptions for validation failures
+    """
+    _validate_file_exists(filepath, "JSON file")
+    _validate_file_size(filepath, max_size, "JSON file")
+    
+    try:
+        with open(filepath, 'r') as f:
+            data = json.load(f)
+        return data
+    except json.JSONDecodeError as e:
+        logger.error(f"Failed to parse JSON from {filepath}: {e}")
+        raise ValueError(f"Invalid JSON format in {filepath}") from e
+
+def _safe_load_pickle(filepath: Path, max_size: int = MAX_SCALER_SIZE) -> object:
+    """
+    Safely load a pickle file with validation.
+    
+    Args:
+        filepath: Path to pickle file
+        max_size: Maximum allowed file size
+        
+    Returns:
+        Unpickled object
+        
+    Raises:
+        Various exceptions for validation failures
+    """
+    _validate_file_exists(filepath, "Pickle file")
+    _validate_file_size(filepath, max_size, "Pickle file")
+    
+    try:
+        return joblib.load(filepath)
+    except Exception as e:
+        logger.error(f"Failed to load pickle from {filepath}: {e}")
+        raise ValueError(f"Failed to load pickle file {filepath}") from e
+
+# --------------------------------------------------
+# MODEL AND DATA LOADING FUNCTIONS
 # --------------------------------------------------
 
 @st.cache_resource
 def load_model():
-    """Load the trained XGBoost model and related artifacts."""
+    """Load the trained XGBoost model and related artifacts with validation."""
     try:
-        # Load model
+        # Ensure MODEL_DIR exists and is accessible
+        if not MODEL_DIR.exists():
+            raise FileNotFoundError(f"Model directory not found: {MODEL_DIR}")
+        
+        # Load model with size validation
+        model_path = _resolve_safe_path(MODEL_DIR, "xgboost_model.json")
+        _validate_file_exists(model_path, "XGBoost model")
+        _validate_file_size(model_path, MAX_MODEL_SIZE, "XGBoost model")
+        
         model = xgb.Booster()
-        model.load_model(MODEL_DIR / "xgboost_model.json")
+        model.load_model(str(model_path))
         
-        # Load scaler
-        scaler = joblib.load(MODEL_DIR / "scaler.pkl")
+        # Load scaler with validation
+        scaler_path = _resolve_safe_path(MODEL_DIR, "scaler.pkl")
+        scaler = _safe_load_pickle(scaler_path, MAX_SCALER_SIZE)
         
-        # Load feature names
-        with open(MODEL_DIR / "feature_names.json", 'r') as f:
-            feature_names = json.load(f)
+        # Load feature names with validation
+        feature_names_path = _resolve_safe_path(MODEL_DIR, "feature_names.json")
+        feature_names = _safe_load_json(feature_names_path, MAX_JSON_SIZE)
         
         # Ensure feature_names is a list
         if not isinstance(feature_names, list):
@@ -64,14 +195,21 @@ def load_model():
         return model, scaler, feature_names
     except Exception as e:
         st.error(f"Error loading model artifacts: {e}")
+        logger.error(f"Model loading failed: {e}", exc_info=True)
         return None, None, None
 
 @st.cache_data
 def load_data():
-    """Load the processed test data and ground truth RUL."""
+    """Load the processed test data and ground truth RUL with validation."""
     try:
-        # Load test data
-        test_df = pd.read_csv(DATA_DIR / "test_processed.csv")
+        # Ensure DATA_DIR exists
+        if not DATA_DIR.exists():
+            raise FileNotFoundError(f"Data directory not found: {DATA_DIR}")
+        
+        # Load test data with path validation
+        test_csv_path = _resolve_safe_path(DATA_DIR, "test_processed.csv")
+        _validate_file_exists(test_csv_path, "Test CSV")
+        test_df = pd.read_csv(test_csv_path)
         
         # Ensure all necessary columns are present
         expected_cols = [
@@ -91,8 +229,10 @@ def load_data():
         # Ensure columns are in the correct order
         test_df = test_df[expected_cols].copy()
         
-        # Load ground truth RUL
-        with open(DATA_DIR.parent / "RUL_FD001.txt", 'r') as f:
+        # Load ground truth RUL with path validation
+        rul_path = _resolve_safe_path(DATA_DIR.parent, "RUL_FD001.txt")
+        _validate_file_exists(rul_path, "RUL file")
+        with open(rul_path, 'r') as f:
             true_rul = [int(line.strip()) for line in f]
         
         # Add true RUL to test data
@@ -103,6 +243,7 @@ def load_data():
         return test_df
     except Exception as e:
         st.error(f"Error loading data: {e}")
+        logger.error(f"Data loading failed: {e}", exc_info=True)
         return None
 
 @st.cache_data
@@ -147,9 +288,13 @@ def prepare_features(engine_data, scaler, current_cycle):
     
     # Get the most recent row (current cycle)
     if not history.empty:
-        # Load expected feature list used during training
-        with open(MODEL_DIR / "feature_names.json", 'r') as f:
-            expected_cols = json.load(f)
+        # Load expected feature list used during training with validation
+        try:
+            feature_names_path = _resolve_safe_path(MODEL_DIR, "feature_names.json")
+            expected_cols = _safe_load_json(feature_names_path, MAX_JSON_SIZE)
+        except Exception as e:
+            logger.error(f"Failed to load feature names: {e}")
+            raise
 
         # Select the most recent row and drop non-feature columns
         current_features = history.iloc[[-1]].copy()

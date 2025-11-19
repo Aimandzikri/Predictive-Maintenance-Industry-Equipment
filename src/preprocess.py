@@ -5,10 +5,14 @@ This script loads the NASA CMAPSS dataset, performs data cleaning, calculates RU
 and saves the processed data for model training and testing.
 """
 import os
+import sys
 import numpy as np
 import pandas as pd
 from pathlib import Path
 from typing import Tuple
+
+# Add scripts directory to path for imports
+sys.path.insert(0, str(Path(__file__).parent.parent / 'scripts'))
 
 # Define constants
 RUL_CAP = 125  # Cap RUL at this value as per project requirements
@@ -33,8 +37,8 @@ def load_data() -> Tuple[pd.DataFrame, pd.DataFrame]:
     train_path = DATA_DIR / "train_FD001.txt"
     test_path = DATA_DIR / "test_FD001.txt"
     
-    train_df = pd.read_csv(train_path, sep="\s+", header=None, names=COLUMNS)
-    test_df = pd.read_csv(test_path, sep="\s+", header=None, names=COLUMNS)
+    train_df = pd.read_csv(train_path, sep=r"\s+", header=None, names=COLUMNS)
+    test_df = pd.read_csv(test_path, sep=r"\s+", header=None, names=COLUMNS)
     
     return train_df, test_df
 
@@ -86,31 +90,36 @@ def preprocess_data() -> None:
     """Main function to preprocess the data."""
     print("Starting data preprocessing...")
     
+    # Verify data integrity before processing
+    from verify_data import verify_and_fail_fast
+    print("\n[1/4] Verifying data integrity...")
+    verify_and_fail_fast(DATA_DIR)
+    
     # Create processed directory if it doesn't exist
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     
     # Load data
+    print("[2/4] Loading raw data...")
     train_df, test_df = load_data()
     
     # Calculate RUL for training data
-    print("Calculating RUL for training data...")
+    print("[3/4] Calculating RUL and cleaning data...")
     train_df['RUL'] = calculate_rul(train_df, rul_cap=RUL_CAP)
     
     # For test data, we'll keep the last cycle for each unit for evaluation
     # The actual RUL will be loaded from RUL_FD001.txt later
     
     # Remove constant columns
-    print("Removing constant columns...")
     train_df, removed_cols = remove_constant_columns(train_df)
     test_df = test_df.drop(columns=removed_cols, errors='ignore')
     
     # Save processed data
-    print("Saving processed data...")
+    print("[4/4] Saving processed data...")
     train_df.to_csv(PROCESSED_DIR / "train_processed.csv", index=False)
     test_df.to_csv(PROCESSED_DIR / "test_processed.csv", index=False)
     
-    print(f"Preprocessing complete. Removed constant columns: {removed_cols}")
-    print(f"Processed data saved to: {PROCESSED_DIR.absolute()}")
+    print(f"\n✓ Preprocessing complete. Removed constant columns: {removed_cols}")
+    print(f"✓ Processed data saved to: {PROCESSED_DIR.absolute()}")
 
 if __name__ == "__main__":
     preprocess_data()

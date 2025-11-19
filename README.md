@@ -81,10 +81,13 @@ By knowing an engine’s **Remaining Useful Life (RUL)**, you can fix it at the 
 python -m venv venv
 source venv/bin/activate   # Windows: venv\Scripts\activate
 
-# 2. Install packages
-pip install -r src/requirements.txt
+# 2. Install packages (using locked requirements for security)
+pip install -r src/requirements.lock
 
-# 3. Prepare data & train model
+# For development, also install dev tools:
+pip install -r src/requirements-dev.txt
+
+# 3. Prepare data & train model (data integrity is verified automatically)
 python src/preprocess.py
 python src/train.py
 
@@ -98,18 +101,28 @@ streamlit run src/app.py
 
 ```
 Predictive Maintenance/
-├── data/          # Data files
-├── models/        # Trained model and scaler
+├── .github/
+│   └── workflows/        # CI/CD workflows (security audit)
+├── scripts/
+│   └── verify_data.py    # Data integrity verification
+├── data/                 # Data files
+│   └── .checksums.json   # SHA256 checksums (auto-generated)
+├── models/               # Trained model and scaler
 ├── src/
 │   ├── preprocess.py
 │   ├── train.py
 │   ├── app.py
-│   └── requirements.txt
+│   ├── requirements.txt         # Pinned runtime dependencies
+│   ├── requirements-dev.txt     # Development dependencies
+│   └── requirements.lock        # Locked with hashes
+├── SECURITY.md           # Security practices & dependency updates
 └── README.md
 ```
 
 **Dataset:** NASA CMAPSS FD001 (single condition, single fault)
 **More info:** [NASA PCoE Data](https://ti.arc.nasa.gov/tech/dash/groups/pcoe/prognostic-data-repository/)
+
+**Security:** See [SECURITY.md](SECURITY.md) for dependency management, data verification, and vulnerability reporting.
 
 </details>
 
