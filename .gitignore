@@ -10,17 +10,21 @@ ENV/
 env.bak/
 venv.bak/
 
-# Data files
+# Data files (but allow package metadata)
 *.csv
 *.pkl
-*.json
+data/**/*.json
+models/**/*.json
 *.h5
 *.hdf5
 *.model
 
-# Directories
-data/
-models/
+# Directories (output only, not source)
+data/processed/
+data/*.csv
+models/*.pkl
+models/*.json
+models/*.model
 
 # IDE
 .vscode/

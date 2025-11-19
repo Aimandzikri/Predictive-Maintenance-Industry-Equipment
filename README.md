@@ -85,7 +85,16 @@ source venv/bin/activate   # Windows: venv\Scripts\activate
 pip install -r src/requirements.txt
 
 # 3. Prepare data & train model
+# New modular CLI (recommended):
+PYTHONPATH=src python -m predictive_maintenance.data.preprocess --dataset FD001
+
+# Or use the convenience wrapper:
+./preprocess_cli.sh --dataset FD001
+
+# Or use legacy script for backward compatibility:
 python src/preprocess.py
+
+# Train the model
 python src/train.py
 
 # 4. Start dashboard
@@ -94,21 +103,53 @@ streamlit run src/app.py
 
 ---
 
+**Preprocessing CLI Examples**
+
+```bash
+# Process single dataset with defaults
+PYTHONPATH=src python -m predictive_maintenance.data.preprocess --dataset FD001
+
+# Process multiple datasets
+PYTHONPATH=src python -m predictive_maintenance.data.preprocess --dataset FD001 FD002 FD003
+
+# Custom RUL cap and output directory
+PYTHONPATH=src python -m predictive_maintenance.data.preprocess --dataset FD001 --rul-cap 130 --output data/custom
+
+# View all options
+PYTHONPATH=src python -m predictive_maintenance.data.preprocess --help
+```
+
+📖 **[View Complete Preprocessing Guide](PREPROCESSING.md)** for detailed documentation and examples.
+
+---
+
 **Folder Structure**
 
 ```
 Predictive Maintenance/
-├── data/          # Data files
-├── models/        # Trained model and scaler
+├── data/
+│   ├── train_FD00X.txt        # Raw training data
+│   ├── test_FD00X.txt         # Raw test data
+│   ├── RUL_FD00X.txt          # Ground truth RUL
+│   └── processed/
+│       └── FD001/             # Dataset-specific outputs
+│           ├── train.csv      # Processed training data
+│           ├── test.csv       # Processed test data
+│           └── metadata.json  # Preprocessing metadata
+├── models/                    # Trained model artifacts
 ├── src/
-│   ├── preprocess.py
+│   ├── predictive_maintenance/
+│   │   ├── data/
+│   │   │   └── preprocess.py  # Modular preprocessing
+│   │   └── __init__.py
+│   ├── preprocess.py          # Legacy wrapper (deprecated)
 │   ├── train.py
 │   ├── app.py
 │   └── requirements.txt
 └── README.md
 ```
 
-**Dataset:** NASA CMAPSS FD001 (single condition, single fault)
+**Dataset:** NASA CMAPSS FD001–FD004 (multiple operating conditions and fault modes)
 **More info:** [NASA PCoE Data](https://ti.arc.nasa.gov/tech/dash/groups/pcoe/prognostic-data-repository/)
 
 </details>
