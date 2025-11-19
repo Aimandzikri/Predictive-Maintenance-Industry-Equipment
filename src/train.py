@@ -18,6 +18,9 @@ from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import mean_squared_error
 import xgboost as xgb
 
+# Import shared feature engineering utilities
+from feature_engineering import create_rolling_features_by_unit, WINDOW_SIZE
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -31,14 +34,6 @@ logger = logging.getLogger(__name__)
 
 # Constants
 RANDOM_STATE = 42
-WINDOW_SIZE = 5  # Number of cycles to include in rolling window
-FEATURES_TO_SCALE = [
-    'op_setting_1', 'op_setting_2',
-    'sensor_02', 'sensor_03', 'sensor_04', 'sensor_05',
-    'sensor_06', 'sensor_07', 'sensor_08', 'sensor_09',
-    'sensor_11', 'sensor_12', 'sensor_13', 'sensor_14',
-    'sensor_15', 'sensor_16', 'sensor_17', 'sensor_20', 'sensor_21'
-]
 ROLLING_STATS = ['mean', 'std']
 
 # Paths
@@ -85,65 +80,8 @@ def create_rolling_features(df: pd.DataFrame, y: pd.Series = None, window: int =
     """
     logger.info(f"Creating rolling window features (window={window})...")
     
-    # Make copies to avoid SettingWithCopyWarning
-    df = df.copy()
-    if y is not None:
-        y = y.copy()
-    
-    # Only keep columns we need for rolling features
-    rolling_cols = ['unit_id', 'time_in_cycles'] + [col for col in FEATURES_TO_SCALE if col in df.columns]
-    df = df[rolling_cols].copy()
-    
-    # Sort by unit_id and time_in_cycles to ensure proper rolling
-    sort_cols = ['unit_id', 'time_in_cycles']
-    df = df.sort_values(sort_cols)
-    
-    # Initialize lists to store results
-    results = []
-    y_results = [] if y is not None else None
-    
-    # Process each engine separately
-    for unit_id in df['unit_id'].unique():
-        # Get the group for this unit
-        group = df[df['unit_id'] == unit_id].copy()
-        
-        # Get the corresponding y values if provided
-        if y is not None:
-            y_group = y[df['unit_id'] == unit_id].iloc[window-1:].copy()
-        
-        # Calculate rolling statistics for each sensor
-        for sensor in FEATURES_TO_SCALE:
-            if sensor not in group.columns:
-                continue
-                
-            # Rolling mean
-            group[f'{sensor}_rolling_mean'] = group[sensor].rolling(
-                window=window, min_periods=1).mean()
-                
-            # Rolling standard deviation
-            group[f'{sensor}_rolling_std'] = group[sensor].rolling(
-                window=window, min_periods=1).std().fillna(0)
-        
-        # Remove the first (window-1) rows that don't have full window
-        group = group.iloc[window-1:]
-        results.append(group)
-        
-        # Store the aligned y values
-        if y is not None:
-            y_results.append(y_group)
-    
-    # Combine all engines
-    result_df = pd.concat(results)
-    
-    # Combine y values if they were provided
-    y_aligned = pd.concat(y_results) if y_results is not None else None
-    
-    # Sort the final dataframes
-    result_df = result_df.sort_values(sort_cols)
-    if y_aligned is not None:
-        y_aligned = y_aligned.sort_index()
-    
-    return result_df, y_aligned
+    # Use shared feature engineering module
+    return create_rolling_features_by_unit(df, y, window)
 
 def train_model(
     X: pd.DataFrame,
@@ -245,10 +183,14 @@ def save_artifacts(
 
 def log_memory_usage():
     """Log current memory usage."""
-    import psutil
-    process = psutil.Process()
-    mem_info = process.memory_info()
-    logger.info(f"Memory usage: {mem_info.rss / (1024 * 1024):.2f} MB")
+    try:
+        import psutil
+        process = psutil.Process()
+        mem_info = process.memory_info()
+        logger.info(f"Memory usage: {mem_info.rss / (1024 * 1024):.2f} MB")
+    except (ImportError, Exception):
+        # Skip memory logging if psutil is not available
+        pass
 
 def main():
     """Main training pipeline."""
@@ -322,11 +264,8 @@ if __name__ == "__main__":
     try:
         import psutil
     except ImportError:
-        logger.info("Installing psutil for memory monitoring...")
-        import subprocess
-        import sys
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "psutil"])
-        import psutil
+        logger.warning("psutil not available - memory monitoring will be skipped")
+        psutil = None
     
     logger.info("="*50)
     logger.info("Starting new training session")
